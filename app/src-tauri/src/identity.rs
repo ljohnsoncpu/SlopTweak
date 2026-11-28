@@ -67,19 +67,27 @@ pub enum Mode {
 
 /// Slots 0 and 1 are character sheets (in Edit mode only slot 0 is used, as
 /// the optional reference); slot 2 is the picture to edit. Slots 3 and up are
-/// extra references that only the Qwen family uses.
+/// extra references that only the Qwen and MiniMax families use (Qwen reads
+/// up to slot 8, MiniMax all of them).
 pub const BASE_SLOT: usize = 2;
 pub const FIRST_EXTRA_SLOT: usize = 3;
-const SLOTS: usize = 9;
+const SLOTS: usize = 17;
+/// One past Qwen's last slot: two sheets and six extras, as the panel shows.
+const QWEN_SLOTS: usize = 9;
 /// What the Qwen text encoder takes (its edit templates wire ten pictures).
 const QWEN_MAX_REFS: usize = 10;
+/// What MiniMax-H3-Image was trained on (its model card: up to 16 pictures).
+const MINIMAX_MAX_REFS: usize = 16;
 
 /// The slots a family reads, in the order its pictures are numbered. For
-/// Qwen that is also what the prompt's `<image1>`, `<image2>`... mean.
+/// Qwen and MiniMax that is also what the prompt's `<image1>`... or
+/// `<Picture 1>`... mean.
 fn reference_slots(family: Family) -> Vec<usize> {
+    let extras = |end: usize| [0, 1].into_iter().chain(FIRST_EXTRA_SLOT..end).collect();
     match family {
         Family::Krea => vec![0, 1],
-        Family::Qwen => [0, 1].into_iter().chain(FIRST_EXTRA_SLOT..SLOTS).collect(),
+        Family::Qwen => extras(QWEN_SLOTS),
+        Family::MiniMax => extras(SLOTS),
     }
 }
 
@@ -110,10 +118,32 @@ pub enum Family {
     /// Qwen-Image 2.1: core ComfyUI nodes only, any number of references
     /// (docs/spikes/qwen-image-2-1.md).
     Qwen,
+    /// MiniMax-H3-Image: ComfyUI's native nodes (0.45+), text to image or up
+    /// to 16 references (docs/spikes/minimax-h3-image.md).
+    MiniMax,
+}
+
+impl Family {
+    /// How much bigger than the one-megapixel canvas this family draws:
+    /// MiniMax-H3-Image is tuned for a 2048x2048 area (ComfyUI's
+    /// `IMAGE_SIZE`), so it gets twice each side (about 4 MP).
+    fn canvas_scale(self) -> u32 {
+        match self {
+            Family::Krea | Family::Qwen => 1,
+            Family::MiniMax => 2,
+        }
+    }
+
+    /// True when a new image can be made from words alone.
+    fn text_only_ok(self) -> bool {
+        self == Family::MiniMax
+    }
 }
 
 /// The catalog `base` of the Qwen-Image 2.1 entries.
 pub const QWEN_BASE: &str = "qwen-image";
+/// The catalog `base` of the MiniMax-H3-Image entries.
+pub const MINIMAX_BASE: &str = "minimax-h3-image";
 
 /// The ComfyUI file names the instance placed (the catalog's `filename`s).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,7 +152,7 @@ pub struct ModelFiles {
     pub unet: String,
     pub clip: String,
     pub vae: String,
-    /// The Identity Edit LoRA (Krea only; Qwen has none).
+    /// The Identity Edit LoRA (Krea only; Qwen and MiniMax have none).
     pub lora: Option<String>,
 }
 
@@ -135,10 +165,10 @@ impl ModelFiles {
                 .find(|f| f.kind == kind)
                 .map(|f| f.filename.clone())
         };
-        let family = if m.base == QWEN_BASE {
-            Family::Qwen
-        } else {
-            Family::Krea
+        let family = match m.base.as_str() {
+            QWEN_BASE => Family::Qwen,
+            MINIMAX_BASE => Family::MiniMax,
+            _ => Family::Krea,
         };
         Some(Self {
             family,
@@ -147,10 +177,16 @@ impl ModelFiles {
             vae: by("vae")?,
             lora: match family {
                 Family::Krea => Some(by("lora")?),
-                Family::Qwen => None,
+                Family::Qwen | Family::MiniMax => None,
             },
         })
     }
+}
+
+/// A canvas at the family's own scale (see [`Family::canvas_scale`]).
+fn scaled((w, h): (u32, u32), family: Family) -> (u32, u32) {
+    let k = family.canvas_scale();
+    (w * k, h * k)
 }
 
 /// Width and height of a PNG, JPEG or WebP, read from its header.
@@ -604,6 +640,81 @@ fn build_graph_qwen(
     g
 }
 
+/// Steps and CFG of MiniMax-H3-Image: a 6-step distillation run without
+/// guidance (ComfyUI's templates; the negative is the zeroed positive).
+const MINIMAX_STEPS: u32 = 6;
+
+/// The MiniMax-H3-Image graph (docs/spikes/minimax-h3-image.md), on ComfyUI's
+/// native nodes. `MiniMaxH3ImageConditioning` takes the pictures as
+/// `images.image_1`, `images.image_2`... (sorted by that number; `image_1` is
+/// the picture to edit), which the prompt names `<Picture 1>`, `<Picture 2>`...,
+/// and also returns the empty latent of the canvas. No pictures at all is plain
+/// text to image. An edit scales its picture to the canvas first.
+#[allow(clippy::too_many_arguments)]
+fn build_graph_minimax(
+    files: &ModelFiles,
+    refs: &[String],
+    prompt: &str,
+    size: (u32, u32),
+    seed: u64,
+    edit: Option<&EditGraph>,
+    shrink: &[bool],
+    focus: &[Option<Rect>],
+) -> Value {
+    let (w, h) = size;
+    let editing = edit.is_some();
+    let edit = edit.filter(|e| !e.is_plain());
+    let mut g = json!({
+        "1": {"class_type": "UNETLoader",
+              "inputs": {"unet_name": files.unet, "weight_dtype": "default"}},
+        "2": {"class_type": "CLIPLoader",
+              "inputs": {"clip_name": files.clip, "type": "minimax", "device": "default"}},
+        "3": {"class_type": "VAELoader", "inputs": {"vae_name": files.vae}},
+    });
+    let mut enc = json!({
+        "clip": ["2", 0], "vae": ["3", 0], "prompt": prompt, "width": w, "height": h,
+    });
+    for (i, name) in refs.iter().take(MINIMAX_MAX_REFS).enumerate() {
+        let load = format!("2{i}");
+        g[&load] = json!({"class_type": "LoadImage", "inputs": {"image": name}});
+        let pixels = if i == 0 && editing {
+            if edit.is_some() {
+                json!(["40", 0])
+            } else {
+                let source = prepared_pixels(&mut g, &load, i, shrink, focus);
+                g["45"] = json!({"class_type": "ImageScale", "inputs": {"image": source,
+                    "upscale_method": "lanczos", "width": w, "height": h, "crop": "disabled"}});
+                json!(["45", 0])
+            }
+        } else {
+            prepared_pixels(&mut g, &load, i, shrink, focus)
+        };
+        enc[format!("images.image_{}", i + 1)] = pixels;
+    }
+    g["4"] = json!({"class_type": "MiniMaxH3ImageConditioning", "inputs": enc});
+    g["5"] = json!({"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["4", 0]}});
+    let mut latent = json!(["4", 1]);
+    let mut denoise = 1.0;
+    if let Some(e) = edit {
+        denoise = e.denoise;
+        latent = add_edit_nodes(&mut g, e, size);
+    }
+    g["7"] = json!({"class_type": "KSampler", "inputs": {
+        "seed": seed, "steps": MINIMAX_STEPS, "cfg": 1.0, "sampler_name": "euler",
+        "scheduler": "simple", "denoise": denoise,
+        "model": ["1", 0], "positive": ["4", 0], "negative": ["5", 0],
+        "latent_image": latent}});
+    g["8"] = json!({"class_type": "VAEDecode",
+                    "inputs": {"samples": ["7", 0], "vae": ["3", 0]}});
+    let result = match edit {
+        Some(e) if e.mask.is_some() => add_composite_nodes(&mut g, e, size),
+        _ => json!(["8", 0]),
+    };
+    g["9"] = json!({"class_type": "SaveImage",
+                    "inputs": {"filename_prefix": "SlopTweak", "images": result}});
+    g
+}
+
 /// [`build_graph`] plus `shrink`: which references to scale down to about 1 MP
 /// first, so a huge picture is never VAE-encoded at its own size (that can fill
 /// the GPU's memory and make a job crawl). `focus`: which references to cut
@@ -619,8 +730,14 @@ pub fn build_graph_with(
     shrink: &[bool],
     focus: &[Option<Rect>],
 ) -> Value {
-    if files.family == Family::Qwen {
-        return build_graph_qwen(files, refs, prompt, size, seed, edit, shrink, focus);
+    match files.family {
+        Family::Qwen => {
+            return build_graph_qwen(files, refs, prompt, size, seed, edit, shrink, focus)
+        }
+        Family::MiniMax => {
+            return build_graph_minimax(files, refs, prompt, size, seed, edit, shrink, focus)
+        }
+        Family::Krea => {}
     }
     let (w, h) = size;
     let edit = edit.filter(|e| !e.is_plain());
@@ -1090,14 +1207,14 @@ impl IdentityService {
                         refs.push(k);
                     }
                 }
-                if refs.is_empty() {
+                if refs.is_empty() && !family.text_only_ok() {
                     return Err(match family {
                         Family::Krea => "Add at least one character sheet.",
-                        Family::Qwen => "Add at least one picture.",
+                        Family::Qwen | Family::MiniMax => "Add at least one picture.",
                     }
                     .into());
                 }
-                (refs, aspect.size(), None)
+                (refs, scaled(aspect.size(), family), None)
             }
             Mode::Edit => {
                 let base =
@@ -1106,13 +1223,14 @@ impl IdentityService {
                 let size =
                     image_size(&base.bytes).map_or(Aspect::Square.size(), |(w, h)| fit_size(w, h));
                 let (size, plan) = make_plan(opts, size)?;
+                let size = scaled(size, family);
                 // The picture to edit is always used whole.
                 focus.push(None);
                 let mut refs = vec![base];
-                // Krea takes one optional sheet in an edit; Qwen takes them all.
+                // Krea takes one optional sheet in an edit; the others take them all.
                 let extra = match family {
                     Family::Krea => vec![0],
-                    Family::Qwen => reference_slots(family),
+                    Family::Qwen | Family::MiniMax => reference_slots(family),
                 };
                 for slot in extra {
                     if let Some(k) = take(&i.refs[slot]) {
@@ -2249,6 +2367,152 @@ mod tests {
             .unwrap();
         assert_eq!(b.refs.len(), 2, "Krea: the picture and one sheet");
         assert!(s.set_ref(SLOTS, "x.png", png).is_err());
+    }
+
+    fn minimax_files() -> ModelFiles {
+        ModelFiles {
+            family: Family::MiniMax,
+            unet: "minimax_h3_image_pruned_int8_convrot.safetensors".into(),
+            clip: "qwen3vl_32b_minimax_h3_int8_convrot.safetensors".into(),
+            vae: "minimax_h3_image_vae_fp16.safetensors".into(),
+            lora: None,
+        }
+    }
+
+    #[test]
+    fn minimax_graph_matches_comfyuis_template() {
+        let g = build_graph(
+            &minimax_files(),
+            &names(2),
+            "<Picture 1> and <Picture 2> chat",
+            (1792, 2304),
+            7,
+            None,
+        );
+        assert_eq!(g["2"]["inputs"]["type"], "minimax");
+        let enc = &g["4"];
+        assert_eq!(enc["class_type"], "MiniMaxH3ImageConditioning");
+        assert_eq!(enc["inputs"]["prompt"], "<Picture 1> and <Picture 2> chat");
+        assert_eq!(enc["inputs"]["vae"], json!(["3", 0]));
+        assert_eq!(enc["inputs"]["width"], 1792);
+        assert_eq!(enc["inputs"]["height"], 2304);
+        // Numbered from 1, as the node sorts them and the prompt names them.
+        assert_eq!(enc["inputs"]["images.image_1"], json!(["20", 0]));
+        assert_eq!(enc["inputs"]["images.image_2"], json!(["21", 0]));
+        assert!(enc["inputs"].get("images.image_0").is_none());
+        assert_eq!(g["5"]["class_type"], "ConditioningZeroOut");
+        let k = &g["7"]["inputs"];
+        assert_eq!(
+            (k["steps"].as_u64(), k["cfg"].as_f64()),
+            (Some(6), Some(1.0))
+        );
+        assert_eq!(
+            (k["sampler_name"].as_str(), k["scheduler"].as_str()),
+            (Some("euler"), Some("simple"))
+        );
+        assert_eq!(k["positive"], json!(["4", 0]));
+        assert_eq!(k["negative"], json!(["5", 0]));
+        // The conditioning node makes the canvas's latent itself.
+        assert_eq!(k["latent_image"], json!(["4", 1]));
+        assert!(g.get("6").is_none() && g.get("11").is_none() && g.get("12").is_none());
+        assert!(!g.to_string().contains("Krea2"));
+    }
+
+    #[test]
+    fn minimax_makes_an_image_from_words_alone() {
+        let g = build_graph(&minimax_files(), &[], "a lighthouse", (2048, 2048), 1, None);
+        let inputs = g["4"]["inputs"].as_object().unwrap();
+        assert!(!inputs.keys().any(|k| k.starts_with("images.")));
+        assert_eq!(g["7"]["inputs"]["latent_image"], json!(["4", 1]));
+        // And the panel lets it, unlike the other families.
+        let s = IdentityService::new(Arc::new(|| {}));
+        let opts = EditOpts::default();
+        let b = s
+            .begin_with(
+                "a lighthouse",
+                Mode::New,
+                Aspect::Portrait,
+                &opts,
+                Family::MiniMax,
+            )
+            .unwrap();
+        assert!(b.refs.is_empty());
+        assert_eq!(b.size, (1792, 2304), "twice each side of the 1 MP canvas");
+        s.finished(Phase::Done, "");
+        for family in [Family::Krea, Family::Qwen] {
+            assert!(s
+                .begin_with("x", Mode::New, Aspect::Square, &opts, family)
+                .is_err());
+        }
+    }
+
+    #[test]
+    fn minimax_takes_up_to_sixteen_references_and_no_more() {
+        let g = build_graph(&minimax_files(), &names(20), "x", (2048, 2048), 1, None);
+        let inputs = g["4"]["inputs"].as_object().unwrap();
+        assert!(inputs.contains_key("images.image_16"));
+        assert!(!inputs.contains_key("images.image_17"));
+    }
+
+    #[test]
+    fn minimax_edit_puts_the_picture_first_at_the_canvas_size() {
+        let g = build_graph(
+            &minimax_files(),
+            &names(2),
+            "x",
+            (1792, 2304),
+            1,
+            Some(&edit_graph(1.0, None, None)),
+        );
+        assert_eq!(g["4"]["inputs"]["images.image_1"], json!(["45", 0]));
+        assert_eq!(g["45"]["inputs"]["width"], 1792);
+        assert_eq!(g["7"]["inputs"]["latent_image"], json!(["4", 1]));
+        let g = build_graph(
+            &minimax_files(),
+            &names(1),
+            "x",
+            (1792, 2304),
+            1,
+            Some(&edit_graph(0.7, Some("m.png"), None)),
+        );
+        assert_eq!(g["4"]["inputs"]["images.image_1"], json!(["40", 0]));
+        assert_eq!(g["7"]["inputs"]["denoise"], 0.7);
+        assert_eq!(g["7"]["inputs"]["latent_image"], json!(["55", 0]));
+        assert_eq!(g["9"]["inputs"]["images"], json!(["62", 0]));
+    }
+
+    #[test]
+    fn minimax_reads_every_slot_and_draws_at_twice_the_size() {
+        let s = IdentityService::new(Arc::new(|| {}));
+        let png = png_header(512, 512);
+        for slot in [0, 1, FIRST_EXTRA_SLOT, SLOTS - 1] {
+            s.set_ref(slot, &format!("s{slot}.png"), png.clone())
+                .unwrap();
+        }
+        let opts = EditOpts::default();
+        let b = s
+            .begin_with("go", Mode::New, Aspect::Square, &opts, Family::MiniMax)
+            .unwrap();
+        let order: Vec<_> = b.refs.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(order, ["s0.png", "s1.png", "s3.png", "s16.png"]);
+        assert_eq!(b.size, (2048, 2048));
+        s.finished(Phase::Done, "");
+        // Qwen stops at the boxes it has always had.
+        let b = s
+            .begin_with("go", Mode::New, Aspect::Square, &opts, Family::Qwen)
+            .unwrap();
+        assert_eq!(b.refs.len(), 3);
+        assert_eq!(b.size, (1024, 1024));
+        s.finished(Phase::Done, "");
+        s.set_ref(BASE_SLOT, "base.png", png_header(1000, 500))
+            .unwrap();
+        let b = s
+            .begin_with("go", Mode::Edit, Aspect::Square, &opts, Family::MiniMax)
+            .unwrap();
+        assert_eq!(b.refs[0].name, "base.png");
+        assert_eq!(b.refs.len(), 5);
+        let (w, h) = fit_size(1000, 500);
+        assert_eq!(b.size, (2 * w, 2 * h));
     }
 
     #[test]

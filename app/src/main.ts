@@ -1425,11 +1425,11 @@ interface IdentityView {
   message: string;
 }
 
-let identity: IdentityView = { refs: Array(9).fill(null), results: [], phase: "idle", message: "" };
+let identity: IdentityView = { refs: Array(17).fill(null), results: [], phase: "idle", message: "" };
 /** Slot 2 holds the picture to edit; slots 0 and 1 are character sheets. */
 const BASE_SLOT = 2;
-/** Slots 3 and up are extra references, which only Qwen-Image takes. */
-const EXTRA_SLOTS = [3, 4, 5, 6, 7, 8];
+/** Slots 3 and up are extra references: Qwen-Image takes 3-8, MiniMax-H3-Image 3-16. */
+const EXTRA_SLOTS = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
 const ALL_SLOTS = [0, 1, BASE_SLOT, ...EXTRA_SLOTS];
 const identityEditing = () => ui.idMode.value === "edit";
 /** An error from the last click (a bad request), shown until the next state change. */
@@ -1492,15 +1492,25 @@ const isMoss = () => isComfyGpu() && currentModel()?.base === "moss-image";
 const isIdentity = () => isComfyGpu() && !isMoss();
 /** Qwen-Image takes any number of references, which the prompt names <image1>, <image2>... */
 const isQwen = () => isIdentity() && currentModel()?.base === "qwen-image";
+/** MiniMax-H3-Image: words alone, or up to 16 pictures named <Picture 1>, <Picture 2>... */
+const isMiniMax = () => isIdentity() && currentModel()?.base === "minimax-h3-image";
+/** A model that takes many numbered references (not Krea's one or two sheets). */
+const isMulti = () => isQwen() || isMiniMax();
+/** What the prompt calls the nth picture. */
+const pictureName = (n: number) => (isMiniMax() ? `<Picture ${n}>` : `<image${n}>`);
+/** The extra slots this model reads. */
+const familyExtras = () => (isMiniMax() ? EXTRA_SLOTS : isQwen() ? EXTRA_SLOTS.filter((s) => s <= 8) : []);
 /** The slots a request reads, in the order the model numbers them. */
 function referenceOrder(editing: boolean): number[] {
-  if (!isQwen()) return editing ? [BASE_SLOT, 0] : [0, 1];
-  return [...(editing ? [BASE_SLOT] : []), 0, 1, ...EXTRA_SLOTS];
+  if (!isMulti()) return editing ? [BASE_SLOT, 0] : [0, 1];
+  return [...(editing ? [BASE_SLOT] : []), 0, 1, ...familyExtras()];
 }
 /** The extra boxes on show: every filled one, plus the next empty one. */
 function visibleExtras(): number[] {
-  const last = EXTRA_SLOTS.reduce((n, s) => (identity.refs[s] ? s : n), EXTRA_SLOTS[0]! - 1);
-  return EXTRA_SLOTS.filter((s) => s <= last + 1);
+  const extras = familyExtras();
+  if (extras.length === 0) return [];
+  const last = extras.reduce((n, s) => (identity.refs[s] ? s : n), extras[0]! - 1);
+  return extras.filter((s) => s <= last + 1);
 }
 const identityBusy = () => identity.phase === "uploading" || identity.phase === "running";
 
@@ -1519,7 +1529,8 @@ function renderIdentity(): void {
   if (!isIdentity()) return;
   const busy = identityBusy();
   const editing = identityEditing();
-  const qwen = isQwen();
+  const qwen = isMulti();
+  const minimax = isMiniMax();
   const extras = qwen ? visibleExtras() : [];
   el("ref-box-2").hidden = !editing;
   el("ref-box-1").hidden = editing && !qwen;
@@ -1527,7 +1538,11 @@ function renderIdentity(): void {
   for (const s of EXTRA_SLOTS) el(`ref-box-${s}`).hidden = !extras.includes(s);
   el("id-pull-box").hidden = qwen;
   ui.idAspectRow.hidden = editing;
-  ui.idIntro.textContent = qwen
+  ui.idIntro.textContent = minimax
+    ? editing
+      ? "Add the picture you want to change, then up to 15 references (a character, an outfit, a place). Say what should change, naming each picture as shown under it: <Picture 1> is the picture to change. The result keeps the picture's shape, and you can paint just the part to change. Each image is saved to your output folder as it finishes."
+      : "Say what you want. Pictures are optional: add up to 16 (characters, outfits, places, a style) and name each one as shown under it: <Picture 1>, <Picture 2>... A new empty box appears as you add pictures. Each image is saved to your output folder as it finishes."
+    : qwen
     ? editing
       ? "Add the picture you want to change, then any references you want to use (a character sheet, an outfit, a place). Say what should change, naming each picture as shown under it: <image1> is the picture to change. The result keeps the picture's shape, and you can paint just the part to change. Each image is saved to your output folder as it finishes."
       : "Add your characters, photos or any other pictures as references, then say what you want, naming each one as shown under it: <image1>, <image2>... A new empty box appears as you add pictures, so use as many as you need. Each image is saved to your output folder as it finishes."
@@ -1535,7 +1550,11 @@ function renderIdentity(): void {
       ? "Add the picture you want to change, say what should change, and press Edit image. The result keeps the picture's shape. You can add a character sheet too, and paint just the part to change. Each image is saved to your output folder as it finishes."
       : "Add one or two of your characters, say what they're doing, and press Make image. The characters keep their look. Each image is saved to your output folder as it finishes.";
   ui.idPromptLabel.textContent = editing ? "What should change?" : qwen ? "What do you want?" : "What are they doing?";
-  ui.idPrompt.placeholder = qwen
+  ui.idPrompt.placeholder = minimax
+    ? editing
+      ? "Change <Picture 1>'s jacket into the coat from <Picture 2>. Keep everything else the same."
+      : "A lighthouse on a cliff at dusk, or: <Picture 1> and <Picture 2> sit together at a sunny café table."
+    : qwen
     ? editing
       ? "Change <image1>'s jacket into a red hoodie. Keep everything else the same."
       : "<image1> and <image2> sit together at a sunny café table, laughing."
@@ -1543,7 +1562,9 @@ function renderIdentity(): void {
       ? "Change the jacket into a red hoodie. Keep everything else the same."
       : "They sit together at a sunny café table, laughing.";
   ui.idGo.textContent = editing ? "Edit image" : "Make image";
-  el<HTMLButtonElement>("ref-pick-0").textContent = qwen
+  el<HTMLButtonElement>("ref-pick-0").textContent = minimax
+    ? "Reference 1 (optional)…"
+    : qwen
     ? "Reference 1…"
     : editing
       ? "Character sheet (optional)…"
@@ -1556,7 +1577,7 @@ function renderIdentity(): void {
     const tag = el(`ref-tag-${slot}`);
     const n = numbered.indexOf(slot) + 1;
     tag.hidden = !qwen || !r || n === 0;
-    tag.textContent = `Call it <image${n}> in your words`;
+    tag.textContent = `Call it ${pictureName(n)} in your words`;
     const empty =
       slot === BASE_SLOT
         ? "No picture yet"
@@ -1583,7 +1604,7 @@ function renderIdentity(): void {
   renderEditTools(editing, identity.refs[BASE_SLOT] ?? null);
   const haveInputs = editing
     ? !!identity.refs[BASE_SLOT]
-    : referenceOrder(false).some((s) => !!identity.refs[s]);
+    : minimax || referenceOrder(false).some((s) => !!identity.refs[s]);
   ui.idGo.disabled = busy || !haveInputs || ui.idPrompt.value.trim() === "";
   ui.idGo.hidden = busy;
   ui.idCancel.hidden = !busy;
@@ -1640,7 +1661,10 @@ async function identityAct(p: Promise<unknown>): Promise<void> {
 
 const identityUse = (id: string, slot: number) => identityAct(invoke("identity_use_result", { id, slot }));
 /** Where a result goes when it becomes a reference: the first empty one. */
-const nextFreeReference = () => [0, 1, ...EXTRA_SLOTS].find((s) => !identity.refs[s]) ?? EXTRA_SLOTS[EXTRA_SLOTS.length - 1]!;
+const nextFreeReference = () => {
+  const slots = [0, 1, ...familyExtras()];
+  return slots.find((s) => !identity.refs[s]) ?? slots[slots.length - 1]!;
+};
 
 for (const slot of ALL_SLOTS) {
   el<HTMLButtonElement>(`ref-pick-${slot}`).onclick = () => void identityAct(invoke("identity_pick_ref", { slot }));
@@ -2001,7 +2025,7 @@ document.addEventListener("keydown", (e) => {
 
 // ----- drop files / paste images into the picture boxes -----
 const visibleSlots = () =>
-  isQwen()
+  isMulti()
     ? [...(identityEditing() ? [BASE_SLOT] : []), 0, 1, ...visibleExtras()]
     : identityEditing()
       ? [BASE_SLOT, 0]
@@ -2082,8 +2106,8 @@ ui.idGo.onclick = () =>
           : null,
       focus: [0, 1].flatMap((slot) => {
         const f = focus[slot];
-        // Krea's edit mode only uses sheet 1 (slot 0); New mode and Qwen use both.
-        return f && (slot === 0 || !identityEditing() || isQwen()) ? [{ slot, bbox: f.bbox }] : [];
+        // Krea's edit mode only uses sheet 1 (slot 0); New mode, Qwen and MiniMax use both.
+        return f && (slot === 0 || !identityEditing() || isMulti()) ? [{ slot, bbox: f.bbox }] : [];
       }),
     }),
   );

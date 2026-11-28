@@ -36,6 +36,13 @@ COMFY_MOSS_REPO=https://github.com/comfyanonymous/ComfyUI.git
 COMFY_MOSS_SHA=a639f187a9f6abfecbda9673034f2045148b6d85
 COMFY_MOSS_DIR=/opt/sloptweak/ComfyUI-moss
 COMFY_MOSS_VENV=/opt/sloptweak/comfy-moss-venv
+# MiniMax-H3-Image needs ComfyUI 0.45+ (MiniMaxH3ImageConditioning); the image has
+# 0.38. Same arrangement as MOSS: its own checkout, at the v0.46.0 tag's commit.
+COMFY_H3_SHA=a277b5bf213e8a44fa34817b7770b54f86ef4cea
+COMFY_H3_DIR=/opt/sloptweak/ComfyUI-h3
+COMFY_H3_VENV=/opt/sloptweak/comfy-h3-venv
+# Catalog file name of the MiniMax-H3-Image entry (must match catalog.json).
+H3_BASE_FILE="minimax_h3_image_pruned_int8_convrot.safetensors"
 # Must match the sidecar's SLOPTWEAK_LORA_DIR default.
 USER_LORA_DIR=/opt/sloptweak/user-loras
 # Catalog file names of the MOSS-Image entries (must match catalog.json and moss.rs).
@@ -285,33 +292,39 @@ finish_invoke() {
 # Models stay in $MODELS_DIR (so a re-run skips finished downloads) and are
 # symlinked into ComfyUI's model folders.
 
-# MOSS-Image: a pinned ComfyUI checkout, run by an overlay venv that sees /venv/main's
-# packages (torch and friends) but installs ComfyUI's newer requirements on top.
-setup_moss_comfy() {
-  status registering "installing ComfyUI for MOSS-Image"
-  if [[ ! -d "$COMFY_MOSS_DIR/.git" ]]; then
-    git clone -q --filter=blob:none "$COMFY_MOSS_REPO" "$COMFY_MOSS_DIR"
+# A pinned ComfyUI checkout (MOSS-Image, MiniMax-H3-Image), run by an overlay venv
+# that sees /venv/main's packages (torch and friends) but installs ComfyUI's newer
+# requirements on top. setup_pinned_comfy LABEL SHA DIR VENV
+setup_pinned_comfy() {
+  local label="$1" sha="$2" dir="$3" venv="$4"
+  status registering "installing ComfyUI for $label"
+  if [[ ! -d "$dir/.git" ]]; then
+    git clone -q --filter=blob:none "$COMFY_MOSS_REPO" "$dir"
   fi
-  git -C "$COMFY_MOSS_DIR" checkout -q "$COMFY_MOSS_SHA"
-  [[ "$(git -C "$COMFY_MOSS_DIR" rev-parse HEAD)" == "$COMFY_MOSS_SHA" ]] ||
+  git -C "$dir" checkout -q "$sha"
+  [[ "$(git -C "$dir" rev-parse HEAD)" == "$sha" ]] ||
     fail "ComfyUI is not at the pinned commit"
-  if [[ ! -x "$COMFY_MOSS_VENV/bin/python" ]]; then
+  if [[ ! -x "$venv/bin/python" ]]; then
     if command -v uv >/dev/null 2>&1; then
-      uv venv -q --python "$COMFY_PYTHON" "$COMFY_MOSS_VENV"
+      uv venv -q --python "$COMFY_PYTHON" "$venv"
     else
-      "$COMFY_PYTHON" -m venv "$COMFY_MOSS_VENV"
+      "$COMFY_PYTHON" -m venv "$venv"
     fi
-    local main_site moss_site
+    local main_site venv_site
     main_site="$("$COMFY_PYTHON" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
-    moss_site="$("$COMFY_MOSS_VENV/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+    venv_site="$("$venv/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
     # A .pth path is searched after the venv's own packages, so upgrades win.
-    printf '%s\n' "$main_site" >"$moss_site/sloptweak-main-venv.pth"
+    printf '%s\n' "$main_site" >"$venv_site/sloptweak-main-venv.pth"
   fi
   if command -v uv >/dev/null 2>&1; then
-    uv pip install -q --python "$COMFY_MOSS_VENV/bin/python" -r "$COMFY_MOSS_DIR/requirements.txt"
+    uv pip install -q --python "$venv/bin/python" -r "$dir/requirements.txt"
   else
-    "$COMFY_MOSS_VENV/bin/python" -m pip install -q -r "$COMFY_MOSS_DIR/requirements.txt"
+    "$venv/bin/python" -m pip install -q -r "$dir/requirements.txt"
   fi
+}
+
+setup_moss_comfy() {
+  setup_pinned_comfy MOSS-Image "$COMFY_MOSS_SHA" "$COMFY_MOSS_DIR" "$COMFY_MOSS_VENV"
 }
 
 # The distillation's time-embedding file is not a LoRA: turn it into a patch file
@@ -372,8 +385,14 @@ PY
 }
 
 finish_comfy() {
-  local moss=0 delta=0 run_dir="$COMFY_DIR" run_python="$COMFY_PYTHON" probe=Krea2EditModelPatch
-  if grep -qF "$MOSS_BASE_FILE" <<<"$MODEL_LINES" || grep -qF "$KROMOSS_BASE_FILE" <<<"$MODEL_LINES"; then
+  local moss=0 h3=0 delta=0 run_dir="$COMFY_DIR" run_python="$COMFY_PYTHON" probe=Krea2EditModelPatch
+  if grep -qF "$H3_BASE_FILE" <<<"$MODEL_LINES"; then
+    h3=1
+    run_dir="$COMFY_H3_DIR"
+    run_python="$COMFY_H3_VENV/bin/python"
+    probe=MiniMaxH3ImageConditioning
+    setup_pinned_comfy MiniMax-H3-Image "$COMFY_H3_SHA" "$COMFY_H3_DIR" "$COMFY_H3_VENV"
+  elif grep -qF "$MOSS_BASE_FILE" <<<"$MODEL_LINES" || grep -qF "$KROMOSS_BASE_FILE" <<<"$MODEL_LINES"; then
     moss=1
     run_dir="$COMFY_MOSS_DIR"
     run_python="$COMFY_MOSS_VENV/bin/python"
@@ -408,6 +427,9 @@ finish_comfy() {
     # Open ComfyUI starts empty otherwise: leave the MOSS workflows in its sidebar.
     MODEL_LINES="$MODEL_LINES" "$SIDECAR_VENV/bin/python" "$ASSET_DIR/moss_workflow.py"       "$run_dir/user/default/workflows" "$MOSS_TIME_DELTA" "$MOSS_TIME_FILE"       >>"$LOG_DIR/moss-workflow.log" 2>&1 ||
       log "WARNING: could not write the MOSS workflows (see moss-workflow.log)"
+  elif ((h3)); then
+    # Core nodes only, so no Identity Edit pack; the raw UI has ComfyUI's H3 templates.
+    log "MiniMax-H3-Image: ComfyUI $COMFY_H3_SHA"
   else
     setup_identity_nodes
   fi

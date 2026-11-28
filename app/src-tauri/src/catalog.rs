@@ -799,6 +799,7 @@ mod tests {
             "moss-image-dmd",
             "kromoss",
             "qwen-image-edit",
+            "minimax-h3-image",
         ];
         for o in models.iter().filter(|o| !edit_ids.contains(&o.id.as_str())) {
             assert_eq!(o.backend, Backend::Invoke, "{}", o.id);
@@ -950,6 +951,50 @@ mod tests {
             .all(|f| f.url.contains(rev) && !f.requires_civitai_token));
         assert!(q.license_note.contains("Research"));
         assert!(q.min_vram_gb >= 24.0);
+    }
+
+    #[test]
+    fn bundled_minimax_h3_image_is_a_complete_comfyui_entry_on_a_48_gb_gpu() {
+        let models = bundled();
+        let m = models.iter().find(|m| m.id == "minimax-h3-image").unwrap();
+        assert_eq!(m.backend, Backend::Comfyui);
+        assert_eq!(m.base, crate::identity::MINIMAX_BASE);
+        let files = crate::identity::ModelFiles::of(m).unwrap();
+        assert_eq!(files.family, crate::identity::Family::MiniMax);
+        assert_eq!(
+            files.unet,
+            "minimax_h3_image_pruned_int8_convrot.safetensors"
+        );
+        assert_eq!(
+            files.clip,
+            "qwen3vl_32b_minimax_h3_int8_convrot.safetensors"
+        );
+        assert_eq!(files.lora, None);
+        // Two Comfy-Org repos, each pinned to one revision; ungated.
+        let (image_rev, encoder_rev) = (
+            "a70325ac34ca5c0c83df578bb5e02237460c1d8d",
+            "4b53a35191437de05370da548e59aeabe2a5a09a",
+        );
+        for f in &m.files {
+            let rev = if f.kind == "text_encoder" {
+                encoder_rev
+            } else {
+                image_rev
+            };
+            assert!(
+                f.url.contains(&format!("/resolve/{rev}/")),
+                "{}",
+                f.filename
+            );
+            assert!(!f.requires_civitai_token);
+        }
+        assert_eq!(
+            m.total_bytes(),
+            20_979_314_802 + 27_141_342_152 + 1_168_505_312
+        );
+        // About 49 GB of weights: everything stays in memory on 48 GB.
+        assert!(m.min_vram_gb >= 48.0);
+        assert!(m.license_note.contains("United States"));
     }
 
     #[test]

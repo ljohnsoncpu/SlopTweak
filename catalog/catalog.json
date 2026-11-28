@@ -725,6 +725,54 @@
       "min_ram_gb": 32,
       "nsfw": false,
       "license_note": "Qwen Research License (Qwen/Qwen-Image-2.1): as summarized from its text, use is limited to research or evaluation, and commercial use needs a separate license from Qwen. Read it yourself before relying on this model: https://huggingface.co/Qwen/Qwen-Image-2.1/blob/main/LICENSE"
+    },
+    {
+      "id": "minimax-h3-image",
+      "name": "MiniMax-H3-Image",
+      "description": "Make new images from words alone, or from up to 16 reference pictures, or edit a picture. Point at your pictures as <Picture 1>, <Picture 2>... in your words. Draws at about 4 megapixels in 6 steps. Runs in SlopTweak's Identity Edit panel, not Invoke. A 49 GB download (ready in about 15-25 minutes) and a 48 GB GPU, about $0.50-0.90/hr. License limits where you may use it: read the note below.",
+      "good_for": "Text to image, editing, up to 16 references",
+      "price_tier": 3,
+      "backend": "comfyui",
+      "base": "minimax-h3-image",
+      "source": {
+        "huggingface_repo": "Comfy-Org/MiniMax-H3-Image",
+        "revision": "a70325ac34ca5c0c83df578bb5e02237460c1d8d",
+        "page": "https://huggingface.co/MiniMaxAI/MiniMax-H3-Image"
+      },
+      "files": [
+        {
+          "url": "https://huggingface.co/Comfy-Org/MiniMax-H3-Image/resolve/a70325ac34ca5c0c83df578bb5e02237460c1d8d/diffusion_models/minimax_h3_image_pruned_int8_convrot.safetensors",
+          "filename": "minimax_h3_image_pruned_int8_convrot.safetensors",
+          "sha256": "83EB140F1FF95C068F8A6886E6D3F3D0D4AB2E07BB2FE6D2EF992A51146EE622",
+          "size_bytes": 20979314802,
+          "kind": "main",
+          "requires_civitai_token": false,
+          "dest": "diffusion_models"
+        },
+        {
+          "url": "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/4b53a35191437de05370da548e59aeabe2a5a09a/text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+          "filename": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+          "sha256": "BC2CED0FBEA64757FA9ACDDCCFC0B3F4819D1DCF1DA6C124D690D368BE283923",
+          "size_bytes": 27141342152,
+          "kind": "text_encoder",
+          "requires_civitai_token": false,
+          "dest": "text_encoders"
+        },
+        {
+          "url": "https://huggingface.co/Comfy-Org/MiniMax-H3-Image/resolve/a70325ac34ca5c0c83df578bb5e02237460c1d8d/vae/minimax_h3_image_vae_fp16.safetensors",
+          "filename": "minimax_h3_image_vae_fp16.safetensors",
+          "sha256": "D80E9C2E5CFC9844869961FF5A58C9A9E52182DF6BFB30B26018DD7F348721AF",
+          "size_bytes": 1168505312,
+          "kind": "vae",
+          "requires_civitai_token": false,
+          "dest": "vae"
+        }
+      ],
+      "min_vram_gb": 48,
+      "min_compute_cap": 800,
+      "min_ram_gb": 64,
+      "nsfw": false,
+      "license_note": "MiniMax-H3-Image Community License (2026-11-10): it grants no rights in the European Union, the United Kingdom, South Korea or the United States, and needs MiniMax's written permission above USD 1M yearly revenue or for a hosted service. A product built on it must show \"MiniMax-H3-Image\". Outputs may not be used to train other models. Read it yourself before relying on this model: https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/main/LICENSE"
     }
   ]
 }
