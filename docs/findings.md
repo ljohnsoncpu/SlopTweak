@@ -3191,3 +3191,26 @@ space comes from `GetDiskFreeSpaceExW` (free to the current user, nearest existi
 won't start below 8 GB free and says which drive is short; an unknown amount never blocks.
 Changing the place moves nothing: an earlier setup stays where it was. This PC's setting is
 `D:\ai\SlopTweak-trainer` (not set up yet; the earlier manual `D:\ai\sd-scripts` is used until then).
+
+## MiniMax-H3-Image (2026-11-28, desk research, no rental yet)
+
+Details are in `docs/spikes/minimax-h3-image.md`. The facts other work may need:
+
+- ✅ ComfyUI added native MiniMax-H3-Image support in **0.45.0**. `MiniMaxH3ImageConditioning`
+  takes `images.image_N` (sorted by N, `image_1` is the picture to edit; Autogrow max 100). It
+  returns the canvas latent itself. The `CLIPLoader` type is `minimax`. Sampling is 6 steps,
+  CFG 1, euler/simple, and the negative is the zeroed positive. The model is tuned for a
+  2048x2048 area. (Read from `comfy_extras/nodes_minimax_h3.py` at v0.46.0 `a277b5bf`.)
+- ✅ The Vast ComfyUI image this app pins is 0.38.0, too old for H3.
+  `vastai/comfy:v0.46.0-cuda-12.9-py312` exists (digest `sha256:4d2d3794…368c`, 2026-11-23).
+  The app instead clones v0.46.0 for H3 only, as it does for MOSS.
+- ✅ Comfy-Org's INT8 files total about 49 GB (21.0 GB DiT, 27.1 GB Qwen3-VL-32B encoder, and
+  1.2 GB VAE). Neither the model card nor ComfyUI's docs give a VRAM figure.
+- ⚠️ The license gives no rights in the EU, UK, South Korea or US. It also needs written
+  permission above USD 1M yearly revenue or for hosted services.
+- ✅ **Live test, 2026-11-28** (instance 63074400, GB10, $0.4269/hr, bundle `instance-v0.1.16`):
+  ready in 8 min. ComfyUI v0.46.0 installs over the 0.38 image's torch without trouble. All
+  7 panel runs worked: words only, 3 and 6 references, a plain edit, an edit with a reference,
+  70% strength, and a painted area. Each 4 MP image took 49-192 s. Spend was $0.82, of which
+  about $0.64 was download bandwidth. Vast lists the GB10 with `gpu_ram` 0 (unified memory),
+  yet the offer filter still picked it for a 48 GB model, and it worked.
